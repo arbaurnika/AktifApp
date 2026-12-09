@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { socket } from '../utils/socket';
 import type { Student, Room, RelayChallenge } from '../types';
 import { playSound } from '../utils/sound';
+import { safeStorage } from '../utils/storage';
 import { 
   Hand, 
   Send, 
@@ -22,12 +23,29 @@ interface StudentViewProps {
   onExit: () => void;
 }
 
+function getCachedStudent(): { name?: string; group?: string; pin?: string } {
+  const cached = safeStorage.getItem('aktifclass_student');
+  if (!cached) return {};
+  try {
+    return JSON.parse(cached) || {};
+  } catch {
+    return {};
+  }
+}
+
 export const StudentView: React.FC<StudentViewProps> = ({ initialPin = '', onExit }) => {
-  // Join form state
-  const [pin, setPin] = useState(initialPin);
-  const [name, setName] = useState('');
-  const [group, setGroup] = useState('Kelompok 1');
-  const [customGroup, setCustomGroup] = useState('');
+  // Join form state (lazy-initialized from safeStorage to avoid cascading renders & WebView storage errors)
+  const [pin, setPin] = useState(() => initialPin || getCachedStudent().pin || '');
+  const [name, setName] = useState(() => getCachedStudent().name || '');
+  const [group, setGroup] = useState(() => {
+    const savedGroup = getCachedStudent().group;
+    if (!savedGroup) return 'Kelompok 1';
+    return savedGroup.startsWith('Kelompok') ? savedGroup : '__custom__';
+  });
+  const [customGroup, setCustomGroup] = useState(() => {
+    const savedGroup = getCachedStudent().group;
+    return savedGroup && !savedGroup.startsWith('Kelompok') ? savedGroup : '';
+  });
   const [availableGroups, setAvailableGroups] = useState<string[]>([
     'Kelompok 1', 'Kelompok 2', 'Kelompok 3', 'Kelompok 4', 'Kelompok 5', 'Kelompok 6'
   ]);
@@ -49,26 +67,6 @@ export const StudentView: React.FC<StudentViewProps> = ({ initialPin = '', onExi
   const [activeTab, setActiveTab] = useState<'buzzer' | 'ideas' | 'team'>('buzzer');
   const [isClassEnded, setIsClassEnded] = useState(false);
   const [endMessage, setEndMessage] = useState('');
-
-  // Load cached student info from localStorage if available
-  useEffect(() => {
-    const cached = localStorage.getItem('aktifclass_student');
-    if (cached) {
-      try {
-        const parsed = JSON.parse(cached);
-        if (parsed.name) setName(parsed.name);
-        if (parsed.group) {
-          if (parsed.group.startsWith('Kelompok')) {
-            setGroup(parsed.group);
-          } else {
-            setGroup('__custom__');
-            setCustomGroup(parsed.group);
-          }
-        }
-        if (parsed.pin && !initialPin) setPin(parsed.pin);
-      } catch {}
-    }
-  }, [initialPin]);
 
   // Dynamically load room groups from teacher's session if available
   useEffect(() => {
@@ -175,7 +173,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ initialPin = '', onExi
         playSound.chime();
 
         // Cache in localStorage for easy reconnection
-        localStorage.setItem('aktifclass_student', JSON.stringify({
+        safeStorage.setItem('aktifclass_student', JSON.stringify({
           name: res.student.name,
           group: res.student.group,
           pin: pin.trim()
@@ -284,7 +282,7 @@ export const StudentView: React.FC<StudentViewProps> = ({ initialPin = '', onExi
 
           <button
             onClick={() => {
-              localStorage.removeItem('aktifclass_student');
+              safeStorage.removeItem('aktifclass_student');
               onExit();
             }}
             className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3.5 rounded-xl transition cursor-pointer text-xs"

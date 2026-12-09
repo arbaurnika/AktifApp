@@ -5,6 +5,7 @@ import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import os from 'os';
 import { saveSession, loadSessions, getSession } from './store.js';
 import { generateClassReport } from './excel.js';
 
@@ -72,9 +73,43 @@ export function getRoom(pin) {
   return room;
 }
 
+// Helper to detect local network IPv4 addresses for LAN/Wi-Fi smartphone access
+function getLocalNetworkIPs() {
+  const interfaces = os.networkInterfaces();
+  const candidates = [];
+
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        const lowerName = name.toLowerCase();
+        const isVirtual = /vethernet|wsl|docker|virtualbox|vmware|hyper-v|loopback|tailscale|zerotier/.test(lowerName);
+        const isWifi = /wi-?fi|wlan|wireless|hotspot|ap/.test(lowerName);
+        const isPrivate192 = addr.address.startsWith('192.168.');
+        let priority = 0;
+        if (!isVirtual) priority += 10;
+        if (isWifi) priority += 5;
+        if (isPrivate192) priority += 3;
+        candidates.push({ name, address: addr.address, isVirtual, priority });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.priority - a.priority);
+  return candidates;
+}
+
 // REST Endpoints
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', activeRoomsCount: activeRooms.size, timestamp: new Date() });
+});
+
+app.get('/api/network-info', (req, res) => {
+  const ips = getLocalNetworkIPs();
+  res.json({
+    primaryIp: ips[0]?.address || null,
+    interfaces: ips
+  });
 });
 
 app.get('/api/sessions', (req, res) => {
@@ -552,9 +587,13 @@ app.get('*', (req, res, next) => {
 });
 
 const PORT = process.env.PORT || 4000;
-server.listen(PORT, () => {
+server.listen(PORT, '0.0.0.0', () => {
+  const ips = getLocalNetworkIPs();
   console.log(`=========================================`);
   console.log(`🚀 AktifClass Server running on port ${PORT}`);
+  if (ips.length > 0) {
+    console.log(`🌐 Network Access: http://${ips[0].address}:${PORT}`);
+  }
   console.log(`📡 WebSocket ready for Teacher & Students`);
   console.log(`=========================================`);
 });

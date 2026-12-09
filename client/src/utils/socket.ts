@@ -4,7 +4,7 @@ import { io, Socket } from 'socket.io-client';
 // When accessing via network or deployed, connects to current host
 const SOCKET_URL = import.meta.env.VITE_BACKEND_URL || (
   typeof window !== 'undefined' && window.location.port === '5173'
-    ? `http://${window.location.hostname}:4000`
+    ? `${window.location.protocol}//${window.location.hostname}:4000`
     : '/'
 );
 

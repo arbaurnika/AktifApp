@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { TeacherView } from './components/TeacherView';
 import { StudentView } from './components/StudentView';
+import { safeStorage } from './utils/storage';
 import { 
   Zap, 
   Hand, 
@@ -18,7 +19,7 @@ export function App() {
       const params = new URLSearchParams(window.location.search);
       if (params.get('pin')) return 'student';
       if (params.get('mode') === 'teacher') return 'teacher';
-      if (localStorage.getItem('aktifclass_teacher_pin')) return 'teacher';
+      if (safeStorage.getItem('aktifclass_teacher_pin')) return 'teacher';
     }
     return 'landing';
   });

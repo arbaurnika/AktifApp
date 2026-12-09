@@ -3,6 +3,7 @@ import { socket } from '../utils/socket';
 import type { Room, Student, Badge } from '../types';
 import { AVAILABLE_BADGES } from '../utils/badges';
 import { playSound } from '../utils/sound';
+import { safeStorage } from '../utils/storage';
 import { QRCodeSVG } from 'qrcode.react';
 import { 
   Zap, 
@@ -36,13 +37,15 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ onExit }) => {
   const [groupCount, setGroupCount] = useState(5);
   const [room, setRoom] = useState<Room | null>(null);
   const [isCreating, setIsCreating] = useState(false);
-  const [isAutoRejoining, setIsAutoRejoining] = useState(false);
+  const [cachedPin, setCachedPin] = useState<string | null>(() => safeStorage.getItem('aktifclass_teacher_pin'));
+  const [isAutoRejoining, setIsAutoRejoining] = useState(() => Boolean(safeStorage.getItem('aktifclass_teacher_pin')));
   const [isRejoining, setIsRejoining] = useState(false);
-  const [rejoinPin, setRejoinPin] = useState('');
+  const [rejoinPin, setRejoinPin] = useState(() => safeStorage.getItem('aktifclass_teacher_pin') || '');
   const [rejoinError, setRejoinError] = useState('');
-  const [cachedPin, setCachedPin] = useState<string | null>(null);
   const [setupTab, setSetupTab] = useState<'create' | 'rejoin'>('create');
   const [showEndModal, setShowEndModal] = useState(false);
+  const [networkIps, setNetworkIps] = useState<{ name: string; address: string; isVirtual: boolean }[]>([]);
+  const [selectedLanIp, setSelectedLanIp] = useState<string>('');
 
   // Modals & Panels
   const [showQRModal, setShowQRModal] = useState(false);
@@ -95,22 +98,32 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ onExit }) => {
 
   // Check localStorage for active teacher session on mount (Auto-Recovery)
   useEffect(() => {
-    const savedPin = localStorage.getItem('aktifclass_teacher_pin');
+    const savedPin = safeStorage.getItem('aktifclass_teacher_pin');
     if (savedPin) {
-      setCachedPin(savedPin);
-      setRejoinPin(savedPin);
-      setIsAutoRejoining(true);
       socket.emit('teacher:rejoin', { pin: savedPin }, (res: { success: boolean; room?: Room; error?: string }) => {
         setIsAutoRejoining(false);
         if (res.success && res.room) {
           setRoom(res.room);
           playSound.chime();
         } else {
-          localStorage.removeItem('aktifclass_teacher_pin');
+          safeStorage.removeItem('aktifclass_teacher_pin');
           setCachedPin(null);
         }
       });
     }
+  }, []);
+
+  // Detect LAN IP addresses from server so QR Code works when laptop accesses localhost
+  useEffect(() => {
+    fetch('/api/network-info')
+      .then(res => res.ok ? res.json() : null)
+      .then((data: { primaryIp?: string | null; interfaces?: { name: string; address: string; isVirtual: boolean }[] } | null) => {
+        if (data?.interfaces?.length) {
+          setNetworkIps(data.interfaces);
+          setSelectedLanIp(data.primaryIp || data.interfaces[0].address);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Prevent accidental tab close or page reload when classroom session is live
@@ -138,7 +151,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ onExit }) => {
       setIsCreating(false);
       if (res.success) {
         setRoom(res.room);
-        localStorage.setItem('aktifclass_teacher_pin', res.room.pin);
+        safeStorage.setItem('aktifclass_teacher_pin', res.room.pin);
         setCachedPin(res.room.pin);
         if (generatedGroups.length >= 2) {
           setRelayFrom(generatedGroups[0]);
@@ -159,7 +172,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ onExit }) => {
       setIsRejoining(false);
       if (res.success && res.room) {
         setRoom(res.room);
-        localStorage.setItem('aktifclass_teacher_pin', res.room.pin);
+        safeStorage.setItem('aktifclass_teacher_pin', res.room.pin);
         setCachedPin(res.room.pin);
         playSound.chime();
       } else {
@@ -170,12 +183,14 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ onExit }) => {
 
   const handleEndSession = () => {
     if (!room) return;
-    socket.emit('teacher:end-session', { pin: room.pin }, () => {
-      localStorage.removeItem('aktifclass_teacher_pin');
+    const pinToExport = room.pin;
+    socket.emit('teacher:end-session', { pin: pinToExport }, () => {
+      safeStorage.removeItem('aktifclass_teacher_pin');
       setCachedPin(null);
+      setRoom(null);
       setShowEndModal(false);
       // Automatically trigger Excel report download for teacher
-      window.location.href = `/api/sessions/${room.pin}/export`;
+      window.location.href = `/api/sessions/${pinToExport}/export`;
       onExit();
     });
   };
@@ -262,9 +277,13 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ onExit }) => {
     socket.emit('teacher:adjust-energy', { pin: room.pin, delta });
   };
 
-  // Student joining link
-  const currentHost = typeof window !== 'undefined' ? window.location.host : 'localhost:5173';
-  const joinUrl = `http://${currentHost}/?pin=${room?.pin || ''}`;
+  // Student joining link (auto-replace localhost with detected LAN Wi-Fi IP so smartphones can connect)
+  const protocol = typeof window !== 'undefined' ? window.location.protocol : 'http:';
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+  const port = typeof window !== 'undefined' && window.location.port ? `:${window.location.port}` : '';
+  const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1';
+  const effectiveHost = isLocalhost && selectedLanIp ? `${selectedLanIp}${port}` : `${hostname}${port}`;
+  const joinUrl = `${protocol}//${effectiveHost}/?pin=${room?.pin || ''}`;
 
   // If recovering session, show loading state
   if (isAutoRejoining) {
@@ -314,7 +333,7 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ onExit }) => {
                       setRoom(res.room);
                       playSound.chime();
                     } else {
-                      localStorage.removeItem('aktifclass_teacher_pin');
+                      safeStorage.removeItem('aktifclass_teacher_pin');
                       setCachedPin(null);
                       setRejoinError(res.error || 'Sesi kelas tidak ditemukan.');
                     }
@@ -1170,6 +1189,29 @@ export const TeacherView: React.FC<TeacherViewProps> = ({ onExit }) => {
             <div className="mt-4 text-xs text-slate-400 truncate">
               Link: <span className="text-indigo-400 underline">{joinUrl}</span>
             </div>
+
+            {isLocalhost && networkIps.length > 0 && (
+              <div className="mt-3 text-left bg-slate-950/70 border border-slate-800 rounded-xl p-2.5">
+                <label className="block text-[10px] font-semibold uppercase text-slate-400 mb-1">
+                  Pilih IP Jaringan Wi-Fi Laptop (untuk Scan HP):
+                </label>
+                <select
+                  value={selectedLanIp}
+                  onChange={(e) => setSelectedLanIp(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                >
+                  {networkIps.map((iface) => (
+                    <option key={`${iface.name}-${iface.address}`} value={iface.address}>
+                      {iface.address} ({iface.name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <p className="mt-3 text-[11px] text-slate-500">
+              Tips: Jika HP siswa menampilkan layar putih di scanner kamera, buka link di atas langsung melalui Chrome / Safari.
+            </p>
           </div>
         </div>
       )}
